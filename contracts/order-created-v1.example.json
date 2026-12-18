@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "event_type": "retail.order.created",
+  "event_id": "f8dad408-7029-4c85-b94e-fc1fd9f93879",
+  "correlation_id": "c26c707d-78bc-49a8-9da8-197f33091c15",
+  "occurred_at": "2026-01-01T10:00:00Z",
+  "source": "demo-partner",
+  "external_order_id": "PARTNER-001",
+  "order": {
+    "customer": "Example Market",
+    "warehouse_id": "wh-east",
+    "channel": "Online",
+    "items": [
+      {
+        "product_id": "p01",
+        "quantity": 2
+      }
+    ]
+  }
+}

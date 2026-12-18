@@ -1,0 +1,150 @@
+{
+  "$defs": {
+    "SnapshotLine": {
+      "additionalProperties": false,
+      "properties": {
+        "product_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Product Id",
+          "type": "string"
+        },
+        "sku": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Sku",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "quantity": {
+          "exclusiveMinimum": 0,
+          "maximum": 30000,
+          "title": "Quantity",
+          "type": "integer"
+        },
+        "unit_price_minor": {
+          "minimum": 0,
+          "title": "Unit Price Minor",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "product_id",
+        "sku",
+        "name",
+        "quantity",
+        "unit_price_minor"
+      ],
+      "title": "SnapshotLine",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "event_type": {
+      "const": "retail.order.snapshot",
+      "default": "retail.order.snapshot",
+      "title": "Event Type",
+      "type": "string"
+    },
+    "event_id": {
+      "format": "uuid",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "correlation_id": {
+      "format": "uuid",
+      "title": "Correlation Id",
+      "type": "string"
+    },
+    "occurred_at": {
+      "format": "date-time",
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "order_id": {
+      "title": "Order Id",
+      "type": "string"
+    },
+    "order_no": {
+      "title": "Order No",
+      "type": "string"
+    },
+    "external_order_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "External Order Id"
+    },
+    "status": {
+      "enum": [
+        "CONFIRMED",
+        "PICKING",
+        "SHIPPED",
+        "DELIVERED",
+        "CANCELLED"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "customer": {
+      "title": "Customer",
+      "type": "string"
+    },
+    "warehouse_id": {
+      "title": "Warehouse Id",
+      "type": "string"
+    },
+    "total_minor": {
+      "minimum": 0,
+      "title": "Total Minor",
+      "type": "integer"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/SnapshotLine"
+      },
+      "maxItems": 30,
+      "minItems": 1,
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "required": [
+    "event_id",
+    "correlation_id",
+    "occurred_at",
+    "order_id",
+    "order_no",
+    "status",
+    "version",
+    "customer",
+    "warehouse_id",
+    "total_minor",
+    "items"
+  ],
+  "title": "OrderSnapshot",
+  "type": "object"
+}
