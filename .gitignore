@@ -2,10 +2,14 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.env.*
 .env
+!.env.example
 .coverage
 coverage.xml
 htmlcov/
 .pytest_cache/
 node_modules/
 dist/
+*.log
+.coverage.*
