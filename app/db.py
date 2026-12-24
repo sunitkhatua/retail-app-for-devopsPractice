@@ -97,6 +97,155 @@ class Database:
                 if attempt == 3:
                     raise
 
+
+
+    def claim_queue_message(self, query, changes):
+        from pymongo import ReturnDocument
+        from pymongo.write_concern import WriteConcern
+
+        collection = self.database["message_queue"].with_options(
+            write_concern=WriteConcern("majority")
+        )
+
+        return collection.find_one_and_update(
+            query,
+            changes,
+            sort=[("created_at", 1), ("id", 1)],
+            projection={"_id": 0},
+            return_document=ReturnDocument.AFTER
+        )
+
+    def claim_queue_messages(self, query, changes, limit):
+        import logging
+        from uuid import uuid4
+        from pymongo import UpdateOne
+        from pymongo.read_concern import ReadConcern
+        from pymongo.read_preferences import ReadPreference
+        from pymongo.write_concern import WriteConcern
+
+        collection = self.database["message_queue"].with_options(
+            write_concern=WriteConcern("majority"),
+            read_concern=ReadConcern("majority"),
+            read_preference=ReadPreference.PRIMARY
+        )
+
+        sort_order = [("created_at", 1), ("id", 1)]
+
+        candidates = list(
+            collection.find(
+                query,
+                {"_id": 0, "id": 1}
+            ).sort(sort_order).limit(limit)
+        )
+
+        if not candidates:
+            return []
+
+        tokens = {}
+        operations = []
+
+        for candidate in candidates:
+            event_id = candidate["id"]
+            token = str(uuid4())
+
+            tokens[event_id] = token
+
+            conditional_query = {
+                **query,
+                "id": event_id
+            }
+
+            update = {
+                **changes,
+                "$set": {
+                    **changes["$set"],
+                    "lease_token": token
+                }
+            }
+
+            operations.append(
+                UpdateOne(conditional_query, update)
+            )
+
+        bulk_error = None
+
+        try:
+            result = collection.bulk_write(
+                operations,
+                ordered=False
+            )
+
+            if result.matched_count == 0:
+                return []
+
+        except Exception as exc:
+            bulk_error = exc
+
+        # Read only messages owned by this claim attempt.
+        claimed = list(
+            collection.find(
+                {
+                    "id": {"$in": list(tokens)},
+                    "status": "SENDING",
+                    "lease_token": {
+                        "$in": list(tokens.values())
+                    }
+                },
+                {"_id": 0}
+            ).sort(sort_order)
+        )
+
+        claimed = [
+            row for row in claimed
+            if row["lease_token"] == tokens[row["id"]]
+        ]
+
+        if bulk_error is not None:
+            logging.getLogger(__name__).warning(
+                "Bulk claim error_type=%s confirmed=%s",
+                type(bulk_error).__name__,
+                len(claimed)
+            )
+
+            if not claimed:
+                raise bulk_error
+
+        return claimed
+
+    def finish_queue_message(self, query, changes):
+        from pymongo.write_concern import WriteConcern
+
+        collection = self.database["message_queue"].with_options(
+            write_concern=WriteConcern("majority")
+        )
+
+        result = collection.update_one(query, changes)
+
+        return result.matched_count == 1
+
+    def finish_queue_messages(self, updates):
+        from pymongo import UpdateOne
+        from pymongo.write_concern import WriteConcern
+
+        if not updates:
+            return 0
+
+        collection = self.database["message_queue"].with_options(
+            write_concern=WriteConcern("majority")
+        )
+
+        operations = [
+            UpdateOne(query, changes)
+            for query, changes in updates
+        ]
+
+        result = collection.bulk_write(
+            operations,
+            ordered=False
+        )
+
+        return result.matched_count
+
     def close(self):
         if self._client is not None:
             self._client.close()
