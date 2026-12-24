@@ -1,0 +1,56 @@
+x-publisher: &publisher
+  image: "${BENCH_IMAGE:?Set BENCH_IMAGE}"
+
+  command: ["python", "-m", "upstream.worker"]
+
+  networks:
+    - benchmark-network
+
+x-publisher-environment: &publisher-environment
+  UPSTREAM_MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
+
+  UPSTREAM_MONGODB_DATABASE: "${BENCH_DATABASE:?Set BENCH_DATABASE}"
+
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+
+  KAFKA_SECURITY_PROTOCOL: "PLAINTEXT"
+
+  KAFKA_SOURCE_TOPIC: "${BENCH_TOPIC:?Set BENCH_TOPIC}"
+
+  PUBLISHER_BATCH_SIZE: "${BENCH_BATCH_SIZE:-100}"
+
+  PUBLISHER_LANE_COUNT: "3"
+
+
+services:
+
+  publisher-lane-0:
+    <<: *publisher
+
+    environment:
+      <<: *publisher-environment
+      PUBLISHER_LANE_INDEX: "0"
+
+
+  publisher-lane-1:
+    <<: *publisher
+
+    environment:
+      <<: *publisher-environment
+      PUBLISHER_LANE_INDEX: "1"
+
+
+  publisher-lane-2:
+    <<: *publisher
+
+    environment:
+      <<: *publisher-environment
+      PUBLISHER_LANE_INDEX: "2"
+
+
+networks:
+
+  benchmark-network:
+    external: true
+
+    name: "${BENCH_NETWORK:?Set BENCH_NETWORK}"
