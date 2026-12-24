@@ -1,0 +1,59 @@
+services:
+  upstream-api:
+    image: retailflow-upstream:v1
+    network_mode: host
+    environment:
+      MONGODB_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+      UPSTREAM_API_TOKEN: "${UPSTREAM_API_TOKEN}"
+    command: ["python", "-m", "uvicorn", "upstream.main:app", "--host", "127.0.0.1", "--port", "8003"]
+  
+  upstream-publisher:
+    image: retailflow-upstream:v1
+    network_mode: host
+    environment:
+      MONGODB_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+      KAFKA_BOOTSTRAP_SERVERS: "127.0.0.1:9092"
+      KAFKA_SOURCE_TOPIC: "retail.orders.v1"
+    command: ["python", "-m", "upstream.worker"]
+
+  core-api:
+    image: retailflow-core:v1
+    network_mode: host
+    environment:
+      MONGODB_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+      UPSTREAM_BASE_URL: "http://127.0.0.1:8003"
+      DOWNSTREAM_BASE_URL: "http://127.0.0.1:8002"
+      UPSTREAM_API_TOKEN: "${UPSTREAM_API_TOKEN}"
+      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN}"
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8004"]
+
+  core-consumer:
+    image: retailflow-core:v1
+    network_mode: host
+    environment:
+      MONGODB_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+      KAFKA_BOOTSTRAP_SERVERS: "127.0.0.1:9092"
+      KAFKA_SOURCE_TOPIC: "retail.orders.v1"
+      KAFKA_CONSUMER_GROUP: "retailflow-core-v1"
+    command: ["python", "-m", "integration.consumer"]
+
+  core-delivery:
+    image: retailflow-core:v1
+    network_mode: host
+    environment:
+      MONGODB_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+      DOWNSTREAM_BASE_URL: "http://127.0.0.1:8002"
+      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN}"
+    command: ["python", "-m", "integration.delivery"]
+
+  downstream-api:
+    image: retailflow-downstream:v1
+    network_mode: host
+    environment:
+      MONGODB_URI: "mongodb://127.0.0.1:27017/?replicaSet=rs0"
+      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN}"
+    command: ["python", "-m", "uvicorn", "downstream.main:app", "--host", "127.0.0.1", "--port", "8002"]
+
+  frontend:
+    image: retailflow-frontend:v1
+    network_mode: host
