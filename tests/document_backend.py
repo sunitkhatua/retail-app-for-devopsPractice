@@ -67,6 +67,87 @@ class MemoryDatabase:
     def close(self):
         pass
 
+    def claim_queue_message(self, query, changes):
+        def claim_message(tx):
+            row = tx.one(
+                "message_queue",
+                query,
+                sort=[("created_at", 1), ("id", 1)]
+            )
+
+            if row is None:
+                return None
+
+            tx.update(
+                "message_queue",
+                {"id": row["id"]},
+                changes
+            )
+
+            return tx.one(
+                "message_queue",
+                {"id": row["id"]}
+            )
+
+        return self.run(claim_message)
+
+    def claim_queue_messages(self, query, changes, limit):
+
+        def claim_batch(tx):
+            candidates = tx.find(
+                "message_queue",
+                query,
+                fields=["id"],
+                sort=[("created_at", 1), ("id", 1)],
+                limit=limit
+            )
+
+            claimed = []
+
+            for candidate in candidates:
+                event_id = candidate["id"]
+
+                update = {
+                    **changes,
+                    "$set": {
+                        **changes["$set"],
+                        "lease_token": str(uuid.uuid4())
+                    }
+                }
+
+                if tx.update(
+                    "message_queue",
+                    {**query, "id": event_id},
+                    update
+                ):
+                    claimed.append(
+                        tx.one(
+                            "message_queue",
+                            {"id": event_id}
+                        )
+                    )
+
+            return claimed
+
+        return self.run(claim_batch)
+
+    def finish_queue_message(self, query, changes):
+        return self.run(
+            lambda tx: tx.update(
+                "message_queue",
+                query,
+                changes
+            )
+        )
+
+    def finish_queue_messages(self, updates):
+        return self.run(
+            lambda tx: sum(
+                tx.update("message_queue", query, changes)
+                for query, changes in updates
+            )
+        )
+
 
 class MemorySession:
     def __init__(self, db):
