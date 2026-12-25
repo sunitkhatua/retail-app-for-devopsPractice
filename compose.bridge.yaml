@@ -1,4 +1,18 @@
+# Shared configuration for optimized publisher workers
+x-upstream-publisher: &upstream-publisher
+  image: retailflow-upstream:v2-optimized
+  command: ["python", "-m", "upstream.worker"]
+  stop_grace_period: 45s
+  environment: &publisher-environment
+    MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
+    KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+    KAFKA_SOURCE_TOPIC: "retail.orders.bridge.v1"
+    PUBLISHER_BATCH_SIZE: "100"
+    PUBLISHER_LANE_COUNT: "3"
+
+
 services:
+
   mongodb:
     image: mongo:8.0
     ulimits:
@@ -6,10 +20,11 @@ services:
         soft: 64000
         hard: 64000
     ports:
-    - "127.0.0.1:27018:27017"
+      - "127.0.0.1:27018:27017"
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     volumes:
       - mongodb_data:/data/db
+
 
   kafka:
     image: apache/kafka:4.4.0
@@ -32,20 +47,46 @@ services:
     volumes:
       - kafka_data:/var/lib/kafka/data
 
-  upstream-api:
-    image: retailflow-upstream:v1
-    environment:
-      MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
-      UPSTREAM_API_TOKEN: "${UPSTREAM_API_TOKEN}"
-    command: ["python", "-m", "uvicorn", "upstream.main:app", "--host", "0.0.0.0", "--port", "8001"]
 
-  upstream-publisher:
-    image: retailflow-upstream:v1
+  upstream-api:
+    image: retailflow-upstream:v2-optimized
     environment:
       MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
-      KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
-      KAFKA_SOURCE_TOPIC: "retail.orders.bridge.v1"
-    command: ["python", "-m", "upstream.worker"]
+      UPSTREAM_API_TOKEN: "${UPSTREAM_API_TOKEN:?Set UPSTREAM_API_TOKEN}"
+    command:
+      - python
+      - -m
+      - uvicorn
+      - upstream.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8001"
+
+
+  # Publisher lane 0
+  upstream-publisher:
+    <<: *upstream-publisher
+    environment:
+      <<: *publisher-environment
+      PUBLISHER_LANE_INDEX: "0"
+
+
+  # Publisher lane 1
+  upstream-publisher-lane-1:
+    <<: *upstream-publisher
+    environment:
+      <<: *publisher-environment
+      PUBLISHER_LANE_INDEX: "1"
+
+
+  # Publisher lane 2
+  upstream-publisher-lane-2:
+    <<: *upstream-publisher
+    environment:
+      <<: *publisher-environment
+      PUBLISHER_LANE_INDEX: "2"
+
 
   core-consumer:
     image: retailflow-core:v1
@@ -55,21 +96,32 @@ services:
       KAFKA_SOURCE_TOPIC: "retail.orders.bridge.v1"
       KAFKA_CONSUMER_GROUP: "retailflow-core-v1"
     command: ["python", "-m", "integration.consumer"]
-  
+
+
   downstream-api:
     image: retailflow-downstream:v1
     environment:
       MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
-      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN}"
-    command: ["python", "-m", "uvicorn", "downstream.main:app", "--host", "0.0.0.0", "--port", "8002"]
+      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN:?Set DOWNSTREAM_API_TOKEN}"
+    command:
+      - python
+      - -m
+      - uvicorn
+      - downstream.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8002"
+
 
   core-delivery:
     image: retailflow-core:v1
     environment:
       MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
       DOWNSTREAM_BASE_URL: "http://downstream-api:8002"
-      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN}"
+      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN:?Set DOWNSTREAM_API_TOKEN}"
     command: ["python", "-m", "integration.delivery"]
+
 
   core-api:
     image: retailflow-core:v1
@@ -77,14 +129,24 @@ services:
       MONGODB_URI: "mongodb://mongodb:27017/?replicaSet=rs0"
       UPSTREAM_BASE_URL: "http://upstream-api:8001"
       DOWNSTREAM_BASE_URL: "http://downstream-api:8002"
-      UPSTREAM_API_TOKEN: "${UPSTREAM_API_TOKEN}"
-      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN}"
-    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+      UPSTREAM_API_TOKEN: "${UPSTREAM_API_TOKEN:?Set UPSTREAM_API_TOKEN}"
+      DOWNSTREAM_API_TOKEN: "${DOWNSTREAM_API_TOKEN:?Set DOWNSTREAM_API_TOKEN}"
+    command:
+      - python
+      - -m
+      - uvicorn
+      - app.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+
 
   frontend:
     image: retailflow-frontend:v2
     ports:
       - "127.0.0.1:8080:8080"
+
 
   core-dlq:
     image: retailflow-core:v1
@@ -94,13 +156,18 @@ services:
       KAFKA_DLQ_TOPIC: "retail.orders.dlq.v1"
     command: ["python", "-m", "integration.dlq_worker"]
 
+
 volumes:
+
   mongodb_data:
     driver: local
+
   kafka_data:
     driver: local
 
+
 networks:
+
   default:
     external: true
     name: retailflow-network
