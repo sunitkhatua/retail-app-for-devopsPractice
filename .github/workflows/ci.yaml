@@ -1,16 +1,13 @@
 name: RetailFlow CI
 
 on:
-  push:
-    branches:
-      - master
-      - 'optimization/**'
-      - 'ci/**'
-
   pull_request:
     branches:
       - master
-      - 'optimization/**'
+
+  push:
+    branches:
+      - master
 
 permissions:
   contents: read
