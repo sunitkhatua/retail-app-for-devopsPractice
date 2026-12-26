@@ -1,0 +1,418 @@
+name: RetailFlow End-to-End Tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+
+  end-to-end:
+    name: RetailFlow E2E Smoke Test
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 30
+
+    env:
+      COMPOSE_PROJECT_NAME: retailflow-ci-e2e
+      COMPOSE_FILE: compose.bridge.yaml
+      CI_MONGOSH_URI: "mongodb://127.0.0.1:27017/?directConnection=true&serverSelectionTimeoutMS=2000"
+
+    steps:
+
+      # ==========================================
+      # 1. Checkout application
+      # ==========================================
+
+      - name: Checkout source code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+
+      # ==========================================
+      # 2. Generate temporary test credentials
+      # ==========================================
+
+      - name: Generate CI-only credentials
+        run: |
+          for name in \
+            UPSTREAM_API_TOKEN \
+            DOWNSTREAM_API_TOKEN \
+            RETAILFLOW_INITIAL_PASSWORD
+          do
+
+            value="$(openssl rand -hex 32)"
+
+            echo "::add-mask::$value"
+
+            printf '%s=%s\n' \
+              "$name" "$value" >> "$GITHUB_ENV"
+
+          done
+
+
+      # ==========================================
+      # 3. Build application images
+      # ==========================================
+
+      - name: Build upstream image
+        run: |
+          docker build \
+            -t retailflow-upstream:v2-optimized \
+            -f upstream/Dockerfile .
+
+      - name: Build core image
+        run: |
+          docker build \
+            -t retailflow-core:v1 \
+            -f app/Dockerfile .
+
+      - name: Build downstream image
+        run: |
+          docker build \
+            -t retailflow-downstream:v1 \
+            -f downstream/Dockerfile .
+
+      - name: Build frontend image
+        run: |
+          docker build \
+            -t retailflow-frontend:v2 \
+            -f frontend/Dockerfile .
+
+
+      # ==========================================
+      # 4. Start infrastructure
+      # ==========================================
+
+      - name: Create isolated Docker network
+        run: |
+          docker network create retailflow-network
+
+      - name: Validate Docker Compose configuration
+        run: |
+          docker compose config --quiet
+
+      - name: Start MongoDB and Kafka
+        run: |
+          docker compose pull mongodb kafka
+
+          docker compose up -d \
+            --no-deps \
+            --pull never \
+            mongodb kafka
+
+
+      # ==========================================
+      # 5. Initialize MongoDB
+      # ==========================================
+
+      - name: Wait for MongoDB startup
+        run: |
+          for attempt in {1..30}; do
+
+            if docker compose exec -T mongodb \
+              mongosh "$CI_MONGOSH_URI" \
+              --quiet \
+              --eval 'quit(db.adminCommand({ping:1}).ok === 1 ? 0 : 1)' \
+              > /dev/null 2>&1
+            then
+              echo "MongoDB is reachable"
+              exit 0
+            fi
+
+            echo "Waiting for MongoDB: $attempt"
+            sleep 2
+
+          done
+
+          exit 1
+
+      - name: Initialize MongoDB replica set
+        run: |
+          docker compose exec -T mongodb \
+            mongosh "$CI_MONGOSH_URI" \
+            --quiet \
+            --eval '
+              const result = rs.initiate({
+                _id: "rs0",
+                members: [
+                  {
+                    _id: 0,
+                    host: "mongodb:27017"
+                  }
+                ]
+              });
+
+              printjson(result);
+
+              if (result.ok !== 1) {
+                quit(1);
+              }
+            '
+
+      - name: Wait for MongoDB writable primary
+        run: |
+          for attempt in {1..30}; do
+
+            if docker compose exec -T mongodb \
+              mongosh "$CI_MONGOSH_URI" \
+              --quiet \
+              --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' \
+              > /dev/null 2>&1
+            then
+              echo "MongoDB primary is ready"
+              exit 0
+            fi
+
+            echo "Waiting for replica set: $attempt"
+            sleep 2
+
+          done
+
+          exit 1
+
+
+      # ==========================================
+      # 6. Initialize Kafka topics
+      # ==========================================
+
+      - name: Wait for Kafka and create topics
+        run: |
+          docker compose run \
+            --rm \
+            --no-deps \
+            -T \
+            core-api python - <<'PY'
+
+          import time
+
+          from confluent_kafka import KafkaException
+          from confluent_kafka.admin import AdminClient, NewTopic
+
+          admin = AdminClient({
+              "bootstrap.servers": "kafka:9092",
+              "security.protocol": "PLAINTEXT",
+          })
+
+          for attempt in range(1, 31):
+
+              try:
+                  metadata = admin.list_topics(timeout=3)
+
+                  if metadata.brokers:
+                      print("Kafka broker is ready")
+                      break
+
+              except KafkaException:
+                  pass
+
+              print(f"Waiting for Kafka: {attempt}")
+              time.sleep(2)
+
+          else:
+              raise RuntimeError("Kafka startup failed")
+
+          topics = [
+              NewTopic(
+                  "retail.orders.bridge.v1",
+                  num_partitions=3,
+                  replication_factor=1,
+              ),
+              NewTopic(
+                  "retail.orders.dlq.v1",
+                  num_partitions=1,
+                  replication_factor=1,
+              ),
+          ]
+
+          futures = admin.create_topics(
+              topics,
+              operation_timeout=15,
+              request_timeout=30,
+          )
+
+          for topic, future in futures.items():
+              future.result(timeout=35)
+              print("Created topic:", topic)
+
+          PY
+
+
+      # ==========================================
+      # 7. Initialize application databases
+      # ==========================================
+
+      - name: Initialize service databases
+        run: |
+          docker compose run \
+            --rm \
+            --no-deps \
+            -T \
+            core-api \
+            python -m integration.init_db all
+
+      - name: Seed test inventory and users
+        run: |
+          docker compose run \
+            --rm \
+            --no-deps \
+            -T \
+            -e RETAILFLOW_INITIAL_PASSWORD \
+            core-api \
+            python -m app.seed \
+              --email admin@example.test \
+              --name "CI Operations Admin" \
+              --demo
+
+
+      # ==========================================
+      # 8. Start API services
+      # ==========================================
+
+      - name: Start application APIs
+        run: |
+          docker compose up -d \
+            --no-deps \
+            --pull never \
+            upstream-api \
+            core-api \
+            downstream-api
+
+      - name: Verify application readiness
+        run: |
+          docker compose exec -T \
+            core-api python - <<'PY'
+
+          import time
+          import urllib.request
+
+          services = {
+              "upstream-api":
+                  "http://upstream-api:8001/health/ready",
+              "core-api":
+                  "http://127.0.0.1:8000/health/ready",
+              "downstream-api":
+                  "http://downstream-api:8002/health/ready",
+          }
+
+          pending = set(services)
+
+          deadline = time.monotonic() + 90
+
+          while pending and time.monotonic() < deadline:
+
+              for service in list(pending):
+
+                  try:
+                      with urllib.request.urlopen(
+                          services[service],
+                          timeout=3,
+                      ) as response:
+
+                          if response.status == 200:
+
+                              print(f"{service}: READY")
+                              pending.remove(service)
+
+                  except Exception:
+                      pass
+
+              if pending:
+                  time.sleep(2)
+
+          if pending:
+              raise RuntimeError(
+                  f"Services not ready: {sorted(pending)}"
+              )
+
+          PY
+
+
+      # ==========================================
+      # 9. Start workers and frontend
+      # ==========================================
+
+      - name: Start application workers
+        run: |
+          docker compose up -d \
+            --no-deps \
+            --pull never \
+            --scale upstream-publisher=1 \
+            --scale upstream-publisher-lane-1=1 \
+            --scale upstream-publisher-lane-2=1 \
+            upstream-publisher \
+            upstream-publisher-lane-1 \
+            upstream-publisher-lane-2 \
+            core-consumer \
+            core-delivery \
+            core-dlq \
+            frontend
+
+      - name: Verify frontend HTTP response
+        run: |
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --retry 10 \
+            --retry-delay 2 \
+            --retry-connrefused \
+            --max-time 10 \
+            --output /tmp/retailflow-ci-index.html \
+            http://127.0.0.1:8080/
+
+          test -s /tmp/retailflow-ci-index.html
+
+          echo "Frontend HTTP response verified"
+
+
+      # ==========================================
+      # 10. Execute end-to-end smoke test
+      # ==========================================
+
+      - name: Execute RetailFlow business smoke test
+        run: |
+          docker compose exec -T \
+            -e RETAILFLOW_CI_E2E=1 \
+            upstream-api \
+            python -m scripts.ci_e2e_smoke
+
+      - name: Verify running application containers
+        run: |
+          docker compose ps
+
+      - name: Display Kafka consumer offsets
+        run: |
+          docker compose exec -T kafka \
+            /opt/kafka/bin/kafka-consumer-groups.sh \
+            --bootstrap-server kafka:9092 \
+            --describe \
+            --group retailflow-core-v1
+
+
+      # ==========================================
+      # 11. Troubleshooting and cleanup
+      # ==========================================
+
+      - name: Collect application logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a || true
+
+          docker compose logs \
+            --no-color \
+            --tail 100 || true
+
+          docker stats --no-stream || true
+
+      - name: Clean up CI infrastructure
+        if: always()
+        run: |
+          docker compose down \
+            --volumes \
+            --remove-orphans || true
+
+          docker network rm retailflow-network || true
