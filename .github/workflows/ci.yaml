@@ -352,3 +352,14 @@ jobs:
           test -s dist/index.html
           echo "Frontend build successfully verified."
           du -sh dist
+
+  # ==========================================
+  # JOB 5: Reusable end-to-end workflow
+  # ==========================================
+
+  e2e-smoke:
+    name: End-to-End Integration
+    needs:
+      - kafka-integration
+      - frontend-build
+    uses: ./.github/workflows/e2e.yaml
