@@ -359,7 +359,9 @@ jobs:
             --show-error \
             --retry 10 \
             --retry-delay 2 \
-            --retry-connrefused \
+            --retry-all-errors \
+            --retry-max-time 60 \
+            --connect-timeout 5 \
             --max-time 10 \
             --output /tmp/retailflow-ci-index.html \
             http://127.0.0.1:8080/
