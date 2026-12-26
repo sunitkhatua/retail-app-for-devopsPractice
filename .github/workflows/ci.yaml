@@ -61,3 +61,116 @@ jobs:
             -s tests \
             -t . \
             -v
+
+  mongodb-integration:
+    name: MongoDB Integration Tests
+    needs: python-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CI_MONGOSH_URI: "mongodb://127.0.0.1:27017/?directConnection=true&serverSelectionTimeoutMS=2000"
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install \
+            -r requirements.txt \
+            -r requirements-dev.txt
+
+      - name: Start MongoDB Container
+        run: |
+          docker run -d \
+            --name retailflow-ci-mongodb \
+            --publish 127.0.0.1:27017:27017 \
+            --ulimit nofile=64000:64000 \
+            mongo:8.0 \
+            mongod \
+            --replSet rs0 \
+            --bind_ip_all
+
+      - name: Wait for MongoDB startup
+        run: |
+          for attempt in {1..30}; do
+            if docker exec retailflow-ci-mongodb \
+              mongosh "$CI_MONGOSH_URI" \
+              --quiet \
+              --eval 'quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)' \
+              > /dev/null 2>&1
+            then
+              echo "MongoDB is reachable."
+              exit 0
+            fi
+
+            echo "Waiting for MongoDB: attempt $attempt"
+            sleep 2
+          done
+          echo "MongoDB startup failed."
+          exit 1
+
+      - name: Initialize MongoDB Replica Set
+        run: |
+          docker exec retailflow-ci-mongodb \
+            mongosh "$CI_MONGOSH_URI" \
+            --quiet \
+            --eval '
+              const result = rs.initiate({
+                _id: "rs0",
+                members: [
+                  { _id: 0, host: "localhost:27017" }
+                  ]});
+              printjson(result);
+              if (result.ok !== 1) {
+                quit(1);
+              }'
+
+      - name: Wait for for writable primary
+        run: |
+          for attempt in {1..30}; do
+            if docker exec retailflow-ci-mongodb \
+              mongosh "$CI_MONGOSH_URI" \
+              --quiet \
+              --eval 'quit(rs.status().myState === 1 ? 0 : 1)' \
+              > /dev/null 2>&1
+            then
+              echo "MongoDB primary is writable."
+              exit 0
+            fi
+
+            echo "Waiting for MongoDB primary to be writable: attempt $attempt"
+            sleep 2
+          done
+          echo "MongoDB primary is not writable."
+          exit 1
+      
+      - name: Run real MongoDB integration tests
+        env:
+          MONGODB_TEST_URI: "mongodb://127.0.0.1:27017/?directConnection=true"
+        run: |
+            python -m unittest discover \
+            -s tests \
+            -t . \
+            -v
+
+      - name: Collect MongoDB logs on failure
+        if: failure()
+        run: |
+          echo "MongoDB logs:"
+          docker logs retailflow-ci-mongodb || true
+
+      - name: Cleanup MongoDB Container
+        if: always()
+        run: |
+          docker rm -f retailflow-ci-mongodb || true
