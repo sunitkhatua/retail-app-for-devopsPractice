@@ -363,3 +363,79 @@ jobs:
       - kafka-integration
       - frontend-build
     uses: ./.github/workflows/e2e.yaml
+
+  # ==========================================
+  # JOB 6: Combined coverage report
+  # ==========================================
+
+  coverage-report:
+    name: Combined Code Coverage Report
+
+    needs:
+      - python-tests
+      - mongodb-integration
+      - kafka-integration
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 10
+
+    steps:
+
+      - name: Checkout source code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install coverage dependencies
+        run: |
+          python -m pip install \
+            -r requirements-dev.txt
+
+      - name: Download coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-data-*
+          path: coverage-input
+          merge-multiple: true
+
+      - name: Verify all coverage files
+        run: |
+          test -s coverage-input/.coverage.regression
+
+          test -s coverage-input/.coverage.mongodb
+
+          test -s coverage-input/.coverage.kafka
+
+          ls -lah coverage-input
+
+      - name: Combine coverage data
+        run: |
+          python -m coverage combine \
+            --keep coverage-input
+
+      - name: Generate coverage report
+        run: |
+          python -m coverage report -m
+
+          python -m coverage xml
+
+          test -s coverage.xml
+
+      - name: Upload combined coverage report
+        uses: actions/upload-artifact@v7
+        with:
+          name: retailflow-coverage-report
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
