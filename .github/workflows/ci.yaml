@@ -17,6 +17,11 @@ permissions:
 
 jobs:
 
+  # ==========================================
+  # JOB 1: Python regression tests
+  # ==========================================
+
+
   python-tests:
     name: Python Regression Tests
 
@@ -61,6 +66,12 @@ jobs:
             -s tests \
             -t . \
             -v
+
+
+  # ==========================================
+  # JOB 2: Real MongoDB integration tests
+  # ==========================================
+
 
   mongodb-integration:
     name: MongoDB Integration Tests
@@ -174,3 +185,47 @@ jobs:
         if: always()
         run: |
           docker rm -f retailflow-ci-mongodb || true
+  
+  # ==========================================
+  # JOB 3: Frontend build validation
+  # ========================================== 
+
+  frontend-build:
+    name: Reat Frontend Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: frontend
+    
+    steps:
+
+      - name: Checkout source code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Verify Node.js and npm versions
+        run: |
+          node --version
+          npm --version
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend application
+        run: npm run build
+
+      - name: Verify frontend build output
+        run: |
+          test -s dist/index.html
+          echo "Frontend build successfully verified."
+          du -sh dist
