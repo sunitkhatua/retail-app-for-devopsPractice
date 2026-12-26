@@ -1,0 +1,20 @@
+[run]
+branch = True
+source = .
+relative_files = True
+
+omit =
+    tests/*
+    scripts/*
+    frontend/*
+    .venv/*
+    venv/*
+    .github/*
+    */site-packages/*
+
+[report]
+show_missing = True
+precision = 2
+
+[xml]
+output = coverage.xml
