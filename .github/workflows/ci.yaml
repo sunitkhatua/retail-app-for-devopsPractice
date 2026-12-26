@@ -21,7 +21,6 @@ jobs:
   # JOB 1: Python regression tests
   # ==========================================
 
-
   python-tests:
     name: Python Regression Tests
 
@@ -59,28 +58,46 @@ jobs:
       - name: Verify dependency compatibility
         run: python -m pip check
 
-      - name: Run regression tests
+      - name: Run regression tests with coverage
+        env:
+          COVERAGE_FILE: coverage-regression.data
         run: |
           env -u MONGODB_TEST_URI \
-            python -m unittest discover \
+            -u KAFKA_TEST_BOOTSTRAP_SERVERS \
+            python -m coverage run \
+            -m unittest discover \
             -s tests \
             -t . \
             -v
 
+      - name: Upload regression coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-regression
+          path: coverage-regression.data
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
 
   # ==========================================
-  # JOB 2: Real MongoDB integration tests
+  # JOB 2: MongoDB integration tests
   # ==========================================
-
 
   mongodb-integration:
     name: MongoDB Integration Tests
+
     needs: python-tests
+
     runs-on: ubuntu-24.04
+
     timeout-minutes: 15
+
     env:
       CI_MONGOSH_URI: "mongodb://127.0.0.1:27017/?directConnection=true&serverSelectionTimeoutMS=2000"
+
     steps:
+
       - name: Checkout source code
         uses: actions/checkout@v7
         with:
@@ -101,11 +118,11 @@ jobs:
             -r requirements.txt \
             -r requirements-dev.txt
 
-      - name: Start MongoDB Container
+      - name: Start MongoDB container
         run: |
           docker run -d \
             --name retailflow-ci-mongodb \
-            --publish 127.0.0.1:27017:27017 \
+            --publish 127.0.0.1:27018:27017 \
             --ulimit nofile=64000:64000 \
             mongo:8.0 \
             mongod \
@@ -118,20 +135,21 @@ jobs:
             if docker exec retailflow-ci-mongodb \
               mongosh "$CI_MONGOSH_URI" \
               --quiet \
-              --eval 'quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)' \
+              --eval 'quit(db.adminCommand({ping:1}).ok === 1 ? 0 : 1)' \
               > /dev/null 2>&1
             then
-              echo "MongoDB is reachable."
+              echo "MongoDB is reachable"
               exit 0
             fi
 
             echo "Waiting for MongoDB: attempt $attempt"
             sleep 2
           done
-          echo "MongoDB startup failed."
+
+          echo "MongoDB startup failed"
           exit 1
 
-      - name: Initialize MongoDB Replica Set
+      - name: Initialize replica set
         run: |
           docker exec retailflow-ci-mongodb \
             mongosh "$CI_MONGOSH_URI" \
@@ -140,56 +158,76 @@ jobs:
               const result = rs.initiate({
                 _id: "rs0",
                 members: [
-                  { _id: 0, host: "localhost:27017" }
-                  ]});
+                  {
+                    _id: 0,
+                    host: "localhost:27017"
+                  }
+                ]
+              });
+
               printjson(result);
+
               if (result.ok !== 1) {
                 quit(1);
-              }'
+              }
+            '
 
-      - name: Wait for for writable primary
+      - name: Wait for writable primary
         run: |
           for attempt in {1..30}; do
             if docker exec retailflow-ci-mongodb \
               mongosh "$CI_MONGOSH_URI" \
               --quiet \
-              --eval 'quit(rs.status().myState === 1 ? 0 : 1)' \
+              --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' \
               > /dev/null 2>&1
             then
-              echo "MongoDB primary is writable."
+              echo "MongoDB writable primary is ready"
               exit 0
             fi
 
-            echo "Waiting for MongoDB primary to be writable: attempt $attempt"
+            echo "Waiting for primary election: attempt $attempt"
             sleep 2
           done
-          echo "MongoDB primary is not writable."
+
+          echo "MongoDB primary election failed"
           exit 1
-      
-      - name: Run real MongoDB integration tests
+
+      - name: Run MongoDB integration tests with coverage
         env:
-          MONGODB_TEST_URI: "mongodb://127.0.0.1:27017/?directConnection=true"
+          MONGODB_TEST_URI: "mongodb://127.0.0.1:27018/?directConnection=true"
+          COVERAGE_FILE: coverage-mongodb.data
         run: |
-            python -m unittest discover \
+          env -u KAFKA_TEST_BOOTSTRAP_SERVERS \
+            python -m coverage run \
+            -m unittest discover \
             -s tests \
             -t . \
             -v
 
+      - name: Upload MongoDB coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-mongodb
+          path: coverage-mongodb.data
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
       - name: Collect MongoDB logs on failure
         if: failure()
         run: |
-          echo "MongoDB logs:"
           docker logs retailflow-ci-mongodb || true
 
-      - name: Cleanup MongoDB Container
+      - name: Clean up MongoDB container
         if: always()
         run: |
-          docker rm -f retailflow-ci-mongodb || true
-  
+          docker rm -f -v retailflow-ci-mongodb || true
+
+
   # ==========================================
-  # JOB 3: Real Kafka integration tests
+  # JOB 3: Kafka integration tests
   # ==========================================
-  
+
   kafka-integration:
     name: Kafka Integration Tests
 
@@ -288,14 +326,26 @@ jobs:
           raise SystemExit("Kafka readiness check failed")
           PY
 
-      - name: Run real Kafka integration tests
+      - name: Run Kafka integration tests with coverage
+        env:
+          COVERAGE_FILE: coverage-kafka.data
         run: |
           test -n "$KAFKA_TEST_BOOTSTRAP_SERVERS"
 
           env -u MONGODB_TEST_URI \
-            python -m unittest \
+            python -m coverage run \
+            -m unittest \
             tests.test_kafka_integration \
             -v
+
+      - name: Upload Kafka coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-kafka
+          path: coverage-kafka.data
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Collect Kafka logs on failure
         if: failure()
@@ -308,20 +358,21 @@ jobs:
           docker rm -f -v retailflow-ci-kafka || true
 
 
-
   # ==========================================
-  # JOB 4: Frontend build validation
-  # ========================================== 
+  # JOB 4: Frontend build
+  # ==========================================
 
   frontend-build:
-    name: Reat Frontend Build
+    name: React Frontend Build
+
     runs-on: ubuntu-24.04
+
     timeout-minutes: 10
 
     defaults:
       run:
         working-directory: frontend
-    
+
     steps:
 
       - name: Checkout source code
@@ -347,22 +398,26 @@ jobs:
       - name: Build frontend application
         run: npm run build
 
-      - name: Verify frontend build output
+      - name: Verify build output
         run: |
           test -s dist/index.html
-          echo "Frontend build successfully verified."
+          echo "Frontend build successfully verified"
           du -sh dist
 
+
   # ==========================================
-  # JOB 5: Reusable end-to-end workflow
+  # JOB 5: End-to-end integration
   # ==========================================
 
   e2e-smoke:
     name: End-to-End Integration
+
     needs:
       - kafka-integration
       - frontend-build
+
     uses: ./.github/workflows/e2e.yaml
+
 
   # ==========================================
   # JOB 6: Combined coverage report
@@ -401,22 +456,43 @@ jobs:
           python -m pip install \
             -r requirements-dev.txt
 
-      - name: Download coverage data
+      - name: Download regression coverage
         uses: actions/download-artifact@v8
         with:
-          pattern: coverage-data-*
+          name: coverage-data-regression
           path: coverage-input
-          merge-multiple: true
+
+      - name: Download MongoDB coverage
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-data-mongodb
+          path: coverage-input
+
+      - name: Download Kafka coverage
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage-data-kafka
+          path: coverage-input
 
       - name: Verify all coverage files
         run: |
-          test -s coverage-input/.coverage.regression
-
-          test -s coverage-input/.coverage.mongodb
-
-          test -s coverage-input/.coverage.kafka
-
+          echo "Downloaded coverage files:"
           ls -lah coverage-input
+
+          for name in regression mongodb kafka; do
+
+            file="coverage-input/coverage-${name}.data"
+
+            if [ ! -s "$file" ]; then
+              echo "::error::Missing or empty coverage file: $file"
+              exit 1
+            fi
+
+            echo "Verified: $file"
+
+            mv "$file" "coverage-input/.coverage.${name}"
+
+          done
 
       - name: Combine coverage data
         run: |
