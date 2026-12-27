@@ -5,7 +5,10 @@ relative_files = True
 
 omit =
     tests/*
-    scripts/*
+    scripts/publisher_benchmark.py
+    scripts/publisher_drain.py
+    scripts/migrate_upstream_queue_buckets.py
+    scripts/ci_e2e_smoke.py
     frontend/*
     .venv/*
     venv/*
