@@ -1,0 +1,255 @@
+name: RetailFlow CD
+
+on:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+
+  # ==========================================
+  # JOB 1: Verify CI and update SonarQube
+  # ==========================================
+
+  release-validation:
+    name: Release Validation
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout merged source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Identify merged PR and successful CI run
+        id: validated-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PR_NUMBER=""
+
+          for attempt in $(seq 1 6); do
+            PR_NUMBER=$(gh api \
+              --method GET \
+              "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+              -f per_page=100 |
+              jq -r --arg commit "$GITHUB_SHA" '
+                map(select(
+                  .merged_at != null and
+                  .base.ref == "master" and
+                  .merge_commit_sha == $commit
+                ))
+                | if length == 1 then .[0].number else empty end
+              ')
+
+            if [ -n "$PR_NUMBER" ]; then
+              break
+            fi
+
+            sleep 5
+          done
+
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Merged pull request not found"
+            exit 1
+          fi
+
+          echo "Merged PR: $PR_NUMBER"
+
+          HEAD_SHA=$(gh api \
+            "repos/$GH_REPO/pulls/$PR_NUMBER" \
+            --jq '.head.sha')
+
+          CI_RUN_ID=$(gh api \
+            --paginate \
+            --method GET \
+            "repos/$GH_REPO/actions/workflows/ci.yaml/runs" \
+            -f event=pull_request \
+            -f status=success \
+            -f per_page=100 |
+            jq -rs \
+              --argjson pr "$PR_NUMBER" \
+              --arg sha "$HEAD_SHA" \
+              --arg repo "$GH_REPO" '
+                [
+                  .[].workflow_runs[]
+                  | select(
+                      .conclusion == "success" and
+                      .head_repository.full_name == $repo and
+                      (
+                        any(.pull_requests[]?; .number == $pr)
+                        or .head_sha == $sha
+                      )
+                    )
+                ]
+                | sort_by(.id)
+                | reverse
+                | .[0].id // empty
+              ')
+
+          if ! [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::Successful PR CI run not found"
+            exit 1
+          fi
+
+          echo "Validated CI run: $CI_RUN_ID"
+
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "run_id=$CI_RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download validated coverage artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_RUN_ID: ${{ steps.validated-ci.outputs.run_id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/retailflow-coverage"
+
+          gh run download "$CI_RUN_ID" \
+            --repo "$GH_REPO" \
+            --name retailflow-coverage-report \
+            --dir "$RUNNER_TEMP/retailflow-coverage"
+
+      - name: Verify coverage provenance
+        env:
+          CI_RUN_ID: ${{ steps.validated-ci.outputs.run_id }}
+          PR_NUMBER: ${{ steps.validated-ci.outputs.pr_number }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          directory = (
+              Path(os.environ["RUNNER_TEMP"])
+              / "retailflow-coverage"
+          )
+
+          coverage = directory / "coverage.xml"
+
+          manifest = (
+              directory
+              / "coverage-input"
+              / "coverage-manifest.json"
+          )
+
+          if not coverage.is_file() or not manifest.is_file():
+              raise RuntimeError(
+                  "Coverage report or provenance manifest missing"
+              )
+
+          metadata = json.loads(
+              manifest.read_text(encoding="utf-8")
+          )
+
+          current_tree = subprocess.check_output(
+              ["git", "rev-parse", "HEAD^{tree}"],
+              text=True,
+          ).strip()
+
+          expected = {
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "pr_number": os.environ["PR_NUMBER"],
+              "run_id": os.environ["CI_RUN_ID"],
+              "source_tree": current_tree,
+              "coverage_sha256": hashlib.sha256(
+                  coverage.read_bytes()
+              ).hexdigest(),
+          }
+
+          for key, value in expected.items():
+              if metadata.get(key) != value:
+                  raise RuntimeError(
+                      f"Coverage provenance mismatch: {key}"
+                  )
+
+          shutil.copyfile(coverage, "coverage.xml")
+
+          print("Repository verified")
+          print("Pull request verified")
+          print("CI run verified")
+          print("Source tree verified")
+          print("Coverage checksum verified")
+          print("RELEASE VALIDATION PASSED")
+          PY
+
+      - name: Update SonarQube master quality gate
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
+
+  # ==========================================
+  # JOB 2: Build release Docker images
+  # ==========================================
+
+  docker-build:
+    name: Docker Build - ${{ matrix.service }}
+
+    needs: release-validation
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: core
+            dockerfile: app/Dockerfile
+
+          - service: upstream
+            dockerfile: upstream/Dockerfile
+
+          - service: downstream
+            dockerfile: downstream/Dockerfile
+
+          - service: frontend
+            dockerfile: frontend/Dockerfile
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Docker image
+        env:
+          SERVICE: ${{ matrix.service }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          set -euo pipefail
+
+          IMAGE="retailflow-$SERVICE:$GITHUB_SHA"
+
+          docker build \
+            --file "$DOCKERFILE" \
+            --tag "$IMAGE" \
+            .
+
+          docker image inspect "$IMAGE" \
+            --format 'Image ID: {{.Id}}'
+
+          echo "Successfully built: $IMAGE"
