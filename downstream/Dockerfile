@@ -5,6 +5,7 @@ RUN apk upgrade --no-cache \
 
 FROM base AS builder
 
+
 RUN apk add --no-cache \
     build-base \
     librdkafka-dev \
