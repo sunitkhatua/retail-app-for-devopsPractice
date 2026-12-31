@@ -84,6 +84,78 @@ jobs:
 
 
       # ==========================================
+      # Application image security gate
+      # ==========================================
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514
+        with:
+          version: v0.77.0
+          cache: true
+
+      - name: Scan application images with Trivy
+        id: image_security
+        run: |
+          REPORT_DIR="$RUNNER_TEMP/retailflow-trivy-ci"
+          mkdir -p "$REPORT_DIR"
+
+          failed=0
+
+          for image in \
+            retailflow-core:v1 \
+            retailflow-upstream:v2-optimized \
+            retailflow-downstream:v1 \
+            retailflow-frontend:v2
+          do
+            service="${image%%:*}"
+            report="$REPORT_DIR/${service}.json"
+
+            echo "========================================"
+            echo "Scanning $image"
+            echo "========================================"
+
+            if trivy image \
+              --image-src docker \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed=false \
+              --exit-code 1 \
+              --format json \
+              --output "$report" \
+              --timeout 10m \
+              "$image"
+            then
+              if test -s "$report"; then
+                echo "Security scan passed: $image"
+              else
+                echo "::error::Missing scan report for $image"
+                failed=1
+              fi
+            else
+              echo "::error::Security scan failed: $image"
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo "Application image security validation failed"
+            exit 1
+          fi
+
+          echo "ALL APPLICATION IMAGE SECURITY SCANS PASSED"
+
+      - name: Upload CI Trivy reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: retailflow-ci-trivy-reports
+          path: ${{ runner.temp }}/retailflow-trivy-ci/*.json
+          if-no-files-found: warn
+          retention-days: 7
+          overwrite: true
+
+
+      # ==========================================
       # 4. Start infrastructure
       # ==========================================
 
