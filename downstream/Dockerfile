@@ -16,6 +16,7 @@ COPY requirements.lock.txt requirements-build.lock.txt ./
 
 RUN python -m venv /opt/build-venv
 
+
 # Install only verified binary build dependencies
 RUN /opt/build-venv/bin/python -m pip install \
     --no-cache-dir \
